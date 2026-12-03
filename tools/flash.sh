@@ -10,8 +10,24 @@ LABELS=("RP2350" "RPI-RP2")
 [ -f "$UF2" ] || { echo "flash.sh: no such file: $UF2" >&2; exit 1; }
 
 find_device() {
+    # lsblk reads labels through sysfs/udev and needs no read access to the
+    # block device, unlike blkid (which fails for users not in the "disk"
+    # group: /dev/sdX is root:disk 660 on most distros).
     for label in "${LABELS[@]}"; do
-        blkid -t "LABEL=$label" -o device 2>/dev/null | head -n1 && return 0
+        dev="$(lsblk -ln -o PATH,LABEL 2>/dev/null |
+            awk -v want="$label" '$2 == want { print $1; exit }')"
+        if [ -n "$dev" ]; then
+            printf '%s\n' "$dev"
+            return 0
+        fi
+    done
+    # Fallback for environments without lsblk's PATH column: udev creates
+    # these symlinks for every labelled partition.
+    for label in "${LABELS[@]}"; do
+        if [ -e "/dev/disk/by-label/$label" ]; then
+            readlink -f "/dev/disk/by-label/$label"
+            return 0
+        fi
     done
     return 1
 }
@@ -23,7 +39,19 @@ for ((i = 0; i < TIMEOUT * 2; i++)); do
     [ -n "$dev" ] && break
     sleep 0.5
 done
-[ -n "$dev" ] || { echo "flash.sh: no BOOTSEL drive appeared after ${TIMEOUT}s" >&2; exit 1; }
+if [ -z "$dev" ]; then
+    echo "flash.sh: no BOOTSEL drive appeared after ${TIMEOUT}s" >&2
+    if command -v lsusb >/dev/null 2>&1 && ! lsusb | grep -qi '2e8a:'; then
+        echo "flash.sh: no Raspberry Pi USB device detected at all. Check the USB cable" >&2
+        echo "flash.sh: (charge-only cables won't work) and try a direct port; or hold" >&2
+        echo "flash.sh: BOOTSEL while plugging the dongle in to enter bootloader mode." >&2
+    else
+        echo "flash.sh: a Raspberry Pi device is present, but it did not expose an" >&2
+        echo "flash.sh: RP2350/RPI-RP2 mass-storage drive. Hold BOOTSEL while plugging" >&2
+        echo "flash.sh: the dongle in to enter bootloader mode." >&2
+    fi
+    exit 1
+fi
 
 mountpoint="$(lsblk -no MOUNTPOINT "$dev" | head -n1)"
 did_mount=0

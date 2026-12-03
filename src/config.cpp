@@ -133,6 +133,12 @@ void config_valid() {
         body->audio_follow_jack = 1;
         printf("[Config] audio_follow_jack is invalid\n");
     }
+    // Off by default. A config written by older firmware reads 0xFF here and
+    // lands on the default without a CONFIG_VERSION bump.
+    if (body->touchpad_corners > 1) {
+        body->touchpad_corners = 0;
+        printf("[Config] touchpad_corners is invalid\n");
+    }
 }
 
 void config_load() {

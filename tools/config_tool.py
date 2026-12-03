@@ -98,6 +98,7 @@ FIELDS = [
     ("_reserved_d",        "res1",  None,                        ""),  # firmware trigger_reduce
     ("lock_volume",        "u8",    lambda v: v in (0, 1),       "0/1 (ignore the volume change from SetStateData(game or software))"),
     ("audio_follow_jack",  "u8",    lambda v: v in (0, 1),       "0/1 (default 1: show the USB audio device only while a headset is in the jack)"),
+    ("touchpad_corners",   "u8",    lambda v: v in (0, 1),       "0/1 (replace touchpad click with corner buttons 15-18; needs USB reconnect)"),
 ]
 FIELD_NAMES = [f[0] for f in FIELDS]
 # The DS4 settings the tool actually exposes (reserved padding excluded).
@@ -204,6 +205,11 @@ def write_config(dev, cfg, save):
         dev.send_feature_report(bytes([REPORT_SET]) + save_data)
 
 
+def reconnect(dev):
+    data = bytes([FUNC_RECONNECT]).ljust(SET_DATA_LEN, b"\x00")
+    dev.send_feature_report(bytes([REPORT_SET]) + data)
+
+
 def fmt_value(name, value):
     return str(value)
 
@@ -270,9 +276,20 @@ def cmd_set(args):
         cfg.update(updates)
         write_config(dev, cfg, save=not args.no_save)
         new_cfg = read_config(dev)
+        if "touchpad_corners" in updates:
+            # The HID report descriptor changes with this option, so the host
+            # must re-enumerate to see buttons 15-18.
+            try:
+                reconnect(dev)
+            except OSError:
+                # The device may disappear before hidapi sees the completion;
+                # the reconnect itself already happened on the firmware side.
+                pass
     finally:
         dev.close()
     print("Updated:" + ("" if args.no_save else " (saved to flash)"))
+    if "touchpad_corners" in updates:
+        print("  USB reconnecting so the HID report descriptor takes effect")
     for name in updates:
         print(f"  {name} -> {fmt_value(name, new_cfg[name])}")
     # Firmware clamps invalid values; surface any that were adjusted.

@@ -23,6 +23,9 @@
  *
  */
 
+#include <algorithm>
+#include <cstring>
+
 #include "bsp/board_api.h"
 #include "tusb.h"
 #include "config.h"
@@ -76,6 +79,22 @@ enum {
         + TUD_CDC_DESC_LEN
 #endif
 };
+
+// Gamepad HID report descriptor lengths. The corner-button variant is the stock
+// descriptor with its 15-byte 6-bit counter field replaced by a 22-byte
+// 4-buttons + 2-bit padding field (see the report descriptor below).
+constexpr uint16_t DS4_DESC_LEN_STOCK = OPINIONATED ? 539 : 507;
+constexpr uint16_t DS4_DESC_LEN_CORNERS = DS4_DESC_LEN_STOCK + 7;
+
+// Offset of wDescriptorLength inside the gamepad HID descriptor: configuration
+// header + audio function + 9-byte HID interface descriptor + 7-byte offset
+// inside the HID class descriptor. Kept next to the length constants because it
+// is hand-maintained.
+constexpr uint16_t CONFIG_DESC_HID_REPORT_LEN_OFFSET =
+    CONFIG_DESC_HDR_LEN + CONFIG_DESC_LEN_AUDIO + 16;
+
+static uint8_t const *active_ds4_report_descriptor();
+static uint16_t active_ds4_report_descriptor_len();
 
 // String Descriptor Index
 enum {
@@ -480,6 +499,15 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     descriptor_configuration[offset - 1] = bInterval;
     descriptor_configuration[offset - 8] = bInterval;
 
+    // The report descriptor depends on the touchpad_corners option; keep the
+    // HID descriptor's declared length in sync with what the report callback
+    // will return. The host re-reads this only on (re-)enumeration.
+    const uint16_t hid_report_len = active_ds4_report_descriptor_len();
+    descriptor_configuration[CONFIG_DESC_HID_REPORT_LEN_OFFSET] =
+        (uint8_t) (hid_report_len & 0xFF);
+    descriptor_configuration[CONFIG_DESC_HID_REPORT_LEN_OFFSET + 1] =
+        (uint8_t) (hid_report_len >> 8);
+
     // Wake / Game Bar are runtime features. Advertise REMOTE_WAKEUP only when wake is
     // on, and include the keyboard interface (the LAST descriptor block) only when wake
     // OR the Game Bar shortcut is on. With both off this is byte-identical to the base.
@@ -794,7 +822,90 @@ uint8_t const desc_hid_report_ds4[] = {
 #endif
     0xC0,                   // End Collection
 };
-static_assert(sizeof(desc_hid_report_ds4) == (OPINIONATED ? 539 : 507));
+
+static_assert(sizeof(desc_hid_report_ds4) == DS4_DESC_LEN_STOCK);
+
+// Optional touchpad-corner buttons. The stock descriptor declares the DS4's
+// third button byte bits 2..7 as a 6-bit vendor field (the report counter).
+// With the option on we declare bits 2..5 as Buttons 15..18 and pad the
+// remaining two bits, so the report stays exactly 63 bytes and every existing
+// field keeps its offset. Standard drivers ignore the counter bits.
+static constexpr uint8_t DS4_COUNTER_FIELD[] = {
+    0x06, 0x00, 0xFF,       // Usage Page (0xFF00)
+    0x09, 0x20,             // Usage (0x20)
+    0x75, 0x06,             // Report Size (6)
+    0x95, 0x01,             // Report Count (1)
+    0x15, 0x00,             // Logical Minimum (0)
+    0x25, 0x7F,             // Logical Maximum (127)
+    0x81, 0x02,             // Input (Data,Var)
+};
+
+static constexpr uint8_t DS4_CORNER_FIELD[] = {
+    0x05, 0x09,             // Usage Page (Button)
+    0x19, 0x0F,             // Usage Minimum (15)
+    0x29, 0x12,             // Usage Maximum (18)
+    0x15, 0x00,             // Logical Minimum (0)
+    0x25, 0x01,             // Logical Maximum (1)
+    0x75, 0x01,             // Report Size (1)
+    0x95, 0x04,             // Report Count (4)
+    0x81, 0x02,             // Input (Data,Var)
+    0x75, 0x02,             // Report Size (2) -- pad to the same 6 bits
+    0x95, 0x01,             // Report Count (1)
+    0x81, 0x03,             // Input (Const,Var)
+};
+
+static_assert(sizeof(DS4_CORNER_FIELD) == sizeof(DS4_COUNTER_FIELD) + 7,
+              "corner field must add exactly 7 bytes to the report descriptor");
+
+static uint8_t desc_hid_report_ds4_corners[DS4_DESC_LEN_CORNERS];
+static bool desc_hid_report_ds4_corners_built = false;
+
+// Offset of the 6-bit counter field inside the stock descriptor. The corner
+// variant replaces exactly these bytes in place.
+constexpr uint16_t DS4_COUNTER_FIELD_OFFSET = 64;
+
+// Build the corner-button variant lazily from the stock descriptor. Returns
+// null if the stock descriptor no longer contains the counter field at the
+// expected offset (e.g. after a future descriptor edit), in which case the
+// caller keeps the stock descriptor.
+static uint8_t const *build_corner_report_descriptor() {
+    if (desc_hid_report_ds4_corners_built) return desc_hid_report_ds4_corners;
+
+    uint8_t const *begin = desc_hid_report_ds4;
+    uint8_t const *end = begin + sizeof(desc_hid_report_ds4);
+    uint8_t const *field = std::search(begin, end,
+                                       DS4_COUNTER_FIELD,
+                                       DS4_COUNTER_FIELD + sizeof(DS4_COUNTER_FIELD));
+    if (field != begin + DS4_COUNTER_FIELD_OFFSET) {
+        return nullptr;
+    }
+
+    const size_t prefix = (size_t) (field - begin);
+    const size_t suffix = sizeof(desc_hid_report_ds4) - prefix - sizeof(DS4_COUNTER_FIELD);
+    memcpy(desc_hid_report_ds4_corners, begin, prefix);
+    memcpy(desc_hid_report_ds4_corners + prefix, DS4_CORNER_FIELD, sizeof(DS4_CORNER_FIELD));
+    memcpy(desc_hid_report_ds4_corners + prefix + sizeof(DS4_CORNER_FIELD),
+           field + sizeof(DS4_COUNTER_FIELD), suffix);
+    desc_hid_report_ds4_corners_built = true;
+    return desc_hid_report_ds4_corners;
+}
+
+// The active gamepad report descriptor for the current config: the corner
+// variant when enabled and buildable, otherwise the stock DS4 descriptor.
+static uint8_t const *active_ds4_report_descriptor() {
+    if (get_config().touchpad_corners) {
+        uint8_t const *corners = build_corner_report_descriptor();
+        if (corners) return corners;
+    }
+    return desc_hid_report_ds4;
+}
+
+// Length of the descriptor returned by active_ds4_report_descriptor(), used for
+// the HID class descriptor's wDescriptorLength.
+static uint16_t active_ds4_report_descriptor_len() {
+    return active_ds4_report_descriptor() == desc_hid_report_ds4
+           ? DS4_DESC_LEN_STOCK : DS4_DESC_LEN_CORNERS;
+}
 
 #ifdef ENABLE_WAKE_HID
 // 41-byte boot-keyboard report descriptor (modifier byte + reserved + 6 keycodes,
@@ -836,7 +947,7 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf) {
     if (itf == 1) return desc_hid_report_kbd;
 #endif
     (void) itf;
-    return desc_hid_report_ds4;
+    return active_ds4_report_descriptor();
 }
 
 //--------------------------------------------------------------------+

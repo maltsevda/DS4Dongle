@@ -126,6 +126,7 @@ add_executable(ds4-bridge
         src/button_functions.cpp
         src/config.cpp
         src/cmd.cpp
+        src/touchpad_corners.cpp
         src/ram_mem.c
 )
 

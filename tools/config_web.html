@@ -60,6 +60,7 @@ const FIELDS = [
   {name: "_trigger_reduce",     size: 1, res: true},
   {name: "lock_volume",         size: 1, min: 0, max: 1, help: "0/1 (ignore in-game volume changes)"},
   {name: "audio_follow_jack",   size: 1, min: 0, max: 1, help: "0/1 (1: USB audio device only while a headset is in the jack)"},
+  {name: "touchpad_corners",    size: 1, min: 0, max: 1, help: "0/1 (replace touchpad click with corner buttons 15-18; reconnects USB)"},
 ];
 const BODY_SIZE = FIELDS.reduce(function (n, f) { return n + f.size; }, 0);
 const VISIBLE = FIELDS.filter(function (f) { return !f.res; });
@@ -252,10 +253,31 @@ document.getElementById("read").addEventListener("click", async function () {
   }
 });
 
+// Send the firmware's USB reconnect and drop the host-side handle: the device
+// leaves the bus and comes back, so this page must not keep using it.
+async function reconnectUsb(statusText, logText) {
+  await sendSet(FUNC_RECONNECT, null);
+  setStatus(statusText);
+  log(logText);
+  setButtons(false);
+  device = null;
+}
+
+// touchpad_corners changes the HID report descriptor, so the host must
+// re-enumerate to see buttons 15-18. Trigger the firmware's USB reconnect.
+async function reconnectForDescriptorChange(oldCorners) {
+  if (body[offsetOf("touchpad_corners")] === oldCorners) return false;
+  await reconnectUsb("touchpad_corners changed: USB reconnecting -- press Connect again.",
+                     "sent USB reconnect for touchpad_corners");
+  return true;
+}
+
 document.getElementById("apply").addEventListener("click", async function () {
   try {
+    const oldCorners = body[offsetOf("touchpad_corners")];
     bodyFromForm();
     await sendSet(FUNC_UPDATE, body);
+    if (await reconnectForDescriptorChange(oldCorners)) return;
     setStatus("Applied to RAM (lost on reboot -- use Apply + save to persist).");
     log("applied config to RAM");
   } catch (e) {
@@ -266,9 +288,11 @@ document.getElementById("apply").addEventListener("click", async function () {
 
 document.getElementById("save").addEventListener("click", async function () {
   try {
+    const oldCorners = body[offsetOf("touchpad_corners")];
     bodyFromForm();
     await sendSet(FUNC_UPDATE, body);
     await sendSet(FUNC_SAVE, null);
+    if (await reconnectForDescriptorChange(oldCorners)) return;
     setStatus("Applied and saved to flash.");
     log("applied + saved config to flash");
   } catch (e) {
@@ -281,11 +305,8 @@ document.getElementById("save").addEventListener("click", async function () {
 // effect on a fresh enumeration, so offer the firmware's own USB reconnect.
 document.getElementById("reconnect").addEventListener("click", async function () {
   try {
-    await sendSet(FUNC_RECONNECT, null);
-    setStatus("Reconnect sent -- the device leaves the bus and comes back; press Connect again.");
-    log("sent USB reconnect");
-    setButtons(false);
-    device = null;
+    await reconnectUsb("Reconnect sent -- the device leaves the bus and comes back; press Connect again.",
+                       "sent USB reconnect");
   } catch (e) {
     setStatus("Reconnect failed.");
     log(explainError(e));

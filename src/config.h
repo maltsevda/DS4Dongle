@@ -27,6 +27,7 @@ struct __attribute__((packed)) Config_body {
     uint8_t lock_volume; // bool
     uint8_t audio_follow_jack; // bool: 1 (default) only exposes the USB audio device while a
                                // headset is plugged into the controller's 3.5 mm jack
+    uint8_t touchpad_corners; // bool: 1 = replace touchpad click with 4 corner buttons (15-18)
 };
 
 struct __attribute__((packed)) Config {

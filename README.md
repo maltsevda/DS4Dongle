@@ -21,6 +21,10 @@ See [Releases](https://github.com/snipem/DS4Dongle/releases) for the images.
 
 - All Buttons work
 - Touchpad works (one or two touch points and clicks)
+- Optional four-way touchpad corners (`touchpad_corners=1`): a click in the
+  top-left, top-right, bottom-left or bottom-right replaces the normal
+  touchpad-click button with extra HID buttons 15-18. Enabling or disabling it
+  re-enumerates the USB device so the report descriptor changes
 - Gyroscope and Accelerometer works
 - LED
 - Charging detection
@@ -68,6 +72,11 @@ descriptor (which is kept byte-identical to a real DS4 v2), and Windows drops
 GET/SET_FEATURE for any undeclared report id. They work on Linux, macOS and
 ChromeOS as-is. The **opinionated** firmware declares the reports, so both tools
 work on Windows too (see [Firmware variants](#firmware-variants)).
+
+`touchpad_corners=1` changes the HID report descriptor, so the host has to
+re-enumerate for the extra buttons to appear. Both tools trigger the firmware's
+USB reconnect automatically when that setting changes. With the option off the
+descriptor remains byte-identical to a real DS4 v2.
 
 ## Firmware variants
 

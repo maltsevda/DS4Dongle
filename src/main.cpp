@@ -15,6 +15,7 @@
 #include "debug.h"
 #endif
 #include "wake.h"
+#include "touchpad_corners.h"
 #ifdef ENABLE_WAKE_HID
 #include "ps_shortcut.h"
 #endif
@@ -125,6 +126,11 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         #ifdef ENABLE_WAKE_HID
         ps_shortcut_tick(data + 4, len - 4);
         #endif
+
+        // Optionally replace the touchpad click with one of four corner
+        // buttons in the report's free vendor/counter bits. Do this after the
+        // wake/shortcut parsers so they still see the original click bit.
+        touchpad_corners_apply(data + 4, len - 4);
 
         if (get_config().polling_rate_mode != 2) {
             memcpy(interrupt_in_data, data + 4, 63);
